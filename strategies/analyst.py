@@ -11,6 +11,56 @@ from core.llm import DEFAULT_MODEL
 from data.knowledge import get_recent_trades, get_recent_learnings
 
 
+ANALYSIS_TOOL = {
+    "name": "submit_analysis",
+    "description": "Submit your market analysis and trade recommendations.",
+    "input_schema": {
+        "type": "object",
+        "properties": {
+            "summary": {
+                "type": "string",
+                "description": "2-3 sentence market assessment and rationale",
+            },
+            "theses": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "symbol": {"type": "string"},
+                        "side": {"type": "string", "enum": ["buy", "sell"]},
+                        "trade_type": {"type": "string", "enum": ["alpha", "beta"]},
+                        "strategy_bucket": {"type": "string", "enum": ["momentum_swing", "thematic_compounder", "event_driven"]},
+                        "confidence": {"type": "number", "minimum": 0, "maximum": 1},
+                        "confidence_breakdown": {
+                            "type": "object",
+                            "properties": {
+                                "macro": {"type": "number"},
+                                "sector": {"type": "number"},
+                                "momentum": {"type": "number"},
+                                "fundamentals": {"type": "number"},
+                                "catalyst": {"type": "number"},
+                            },
+                            "required": ["macro", "sector", "momentum", "fundamentals", "catalyst"],
+                        },
+                        "allocation_pct": {"type": "number", "minimum": 0.01, "maximum": 0.05},
+                        "holding_period": {"type": "string", "enum": ["short_term", "medium_term"]},
+                        "catalyst": {"type": "string"},
+                        "catalyst_tier": {"type": "string", "enum": ["tier_1", "tier_2", "tier_3"]},
+                        "entry_trigger": {"type": "string"},
+                        "thesis": {"type": "string"},
+                        "exit_criteria": {"type": "string"},
+                    },
+                    "required": ["symbol", "side", "trade_type", "strategy_bucket", "confidence",
+                                 "confidence_breakdown", "allocation_pct", "holding_period",
+                                 "catalyst", "catalyst_tier", "entry_trigger", "thesis", "exit_criteria"],
+                },
+            },
+        },
+        "required": ["summary", "theses"],
+    },
+}
+
+
 def _extract_json(text: str) -> dict:
     match = re.search(r"```(?:json)?\s*(.*?)\s*```", text, re.DOTALL)
     if match:
@@ -252,35 +302,7 @@ Rules:
 - Position sizes: up to 5% of equity per trade, aim for 3-5% on high conviction
 - If no good trades exist, say so — doing nothing is a valid strategy
 
-Respond ONLY with valid JSON in this exact format:
-{
-    "summary": "1-2 sentence market assessment",
-    "theses": [
-        {
-            "symbol": "AAPL",
-            "side": "buy",
-            "trade_type": "alpha",
-            "strategy_bucket": "momentum_swing or thematic_compounder or event_driven",
-            "confidence": 0.75,
-            "confidence_breakdown": {
-                "macro": 0.25,
-                "sector": 0.15,
-                "momentum": 0.15,
-                "fundamentals": 0.10,
-                "catalyst": 0.10
-            },
-            "allocation_pct": 0.03,
-            "holding_period": "short_term or medium_term",
-            "catalyst": "Specific trigger for this trade",
-            "catalyst_tier": "tier_1",
-            "entry_trigger": "Breakout above 50-day high on 2x avg volume",
-            "thesis": "Why this trade makes sense — must be falsifiable",
-            "exit_criteria": "Stop: $X (-Y%). Breakeven stop at +10%. Partial profit at +15%. Trailing 6% after."
-        }
-    ]
-}
-
-If no trades are warranted, return an empty theses array.\
+Use the submit_analysis tool with your recommendations. If no trades are warranted, submit an empty theses array.\
 """
 
 
@@ -338,7 +360,9 @@ def analyze(client: anthropic.Anthropic, event: str, account: AccountInfo, regim
                 model=DEFAULT_MODEL,
                 max_tokens=4096,
                 timeout=120.0,
-                system=SYSTEM_PROMPT,
+                system=[{"type": "text", "text": SYSTEM_PROMPT, "cache_control": {"type": "ephemeral"}}],
+                tools=[ANALYSIS_TOOL],
+                tool_choice={"type": "tool", "name": "submit_analysis"},
                 messages=[{"role": "user", "content": user_prompt}],
             )
             break
@@ -348,7 +372,11 @@ def analyze(client: anthropic.Anthropic, event: str, account: AccountInfo, regim
             print(f"  API timeout (attempt {attempt + 1}/3), retrying in 10s...")
             time.sleep(10)
 
-    raw = _extract_json(response.content[0].text)
+    tool_block = next((b for b in response.content if b.type == "tool_use"), None)
+    if tool_block:
+        raw = tool_block.input
+    else:
+        raw = _extract_json(response.content[0].text)
 
     from core.risk import THEME_MAP
     CORRELATION_PENALTY = 0.05

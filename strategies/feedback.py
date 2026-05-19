@@ -25,20 +25,35 @@ For each trade, evaluate:
 4. What actually happened and why?
 5. A concise, actionable lesson for future trades
 
-Respond ONLY with valid JSON:
-{
-    "reviews": [
-        {
-            "trade_id": 1,
-            "verdict": "correct",
-            "entry_quality": "good / premature / late",
-            "confidence_justified": true,
-            "actual_outcome": "What actually happened",
-            "lesson": "Actionable takeaway for future trades"
-        }
-    ]
-}
+Use the submit_reviews tool with your evaluations.
 """
+
+
+REVIEW_TOOL = {
+    "name": "submit_reviews",
+    "description": "Submit trade outcome reviews and learnings.",
+    "input_schema": {
+        "type": "object",
+        "properties": {
+            "reviews": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "trade_id": {"type": "integer"},
+                        "verdict": {"type": "string", "enum": ["correct", "partially_correct", "wrong"]},
+                        "entry_quality": {"type": "string", "enum": ["good", "premature", "late"]},
+                        "confidence_justified": {"type": "boolean"},
+                        "actual_outcome": {"type": "string"},
+                        "lesson": {"type": "string"},
+                    },
+                    "required": ["trade_id", "verdict", "entry_quality", "confidence_justified", "actual_outcome", "lesson"],
+                },
+            },
+        },
+        "required": ["reviews"],
+    },
+}
 
 
 def _extract_json(text: str) -> dict:
@@ -100,7 +115,9 @@ def evaluate_trades(client: anthropic.Anthropic, broker: BaseBroker) -> list[dic
                 model=DEFAULT_MODEL,
                 max_tokens=4096,
                 timeout=120.0,
-                system=REVIEW_PROMPT,
+                system=[{"type": "text", "text": REVIEW_PROMPT, "cache_control": {"type": "ephemeral"}}],
+                tools=[REVIEW_TOOL],
+                tool_choice={"type": "tool", "name": "submit_reviews"},
                 messages=[{"role": "user", "content": "\n\n".join(trade_summaries)}],
             )
             break
@@ -110,7 +127,11 @@ def evaluate_trades(client: anthropic.Anthropic, broker: BaseBroker) -> list[dic
             print(f"  API timeout (attempt {attempt + 1}/3), retrying in 10s...")
             time.sleep(10)
 
-    raw = _extract_json(response.content[0].text)
+    tool_block = next((b for b in response.content if b.type == "tool_use"), None)
+    if tool_block:
+        raw = tool_block.input
+    else:
+        raw = _extract_json(response.content[0].text)
 
     trade_by_id = {t["id"]: t for t in unreviewed}
 

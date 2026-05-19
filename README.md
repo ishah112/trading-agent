@@ -40,6 +40,7 @@ cp .env.example .env
 | `LLM_GATEWAY_URL` | Yes | Anthropic-compatible API base URL |
 | `LLM_AUTH_TOKEN` | Yes | Bearer token for the LLM gateway |
 | `FRED_API_KEY` | Recommended | Free from [FRED](https://fred.stlouisfed.org/docs/api/api_key.html) — enables macro data |
+| `FMP_API_KEY` | Recommended | Free from [Financial Modeling Prep](https://financialmodelingprep.com/) — fallback data source |
 | `BROKER` | No | `paper` (default) or `alpaca` |
 | `STARTING_CASH` | No | Default `100000` |
 
@@ -192,6 +193,7 @@ Every risk gate result (pass/fail) is logged per thesis in the `rule_checks` tab
 trading-agent/
 ├── agent.py             # Manual event → analysis → trade loop
 ├── scan.py              # Autonomous market scan → queue recommendations
+├── dca.py               # Dollar-cost averaging with regime-aware scaling
 ├── review.py            # Review and execute pending recommendations
 ├── feedback.py          # Evaluate past trades, extract learnings
 ├── dashboard.py         # Portfolio view + equity chart
@@ -202,8 +204,9 @@ trading-agent/
 │   ├── broker.py        # BaseBroker interface + shared types
 │   ├── broker_paper.py  # Local paper broker (SQLite + yfinance)
 │   ├── broker_alpaca.py # Alpaca broker (real trading, plug-and-play)
+│   ├── data_providers.py # yfinance + FMP fallback abstraction
 │   ├── llm.py           # LLM client setup
-│   ├── risk.py          # Risk gateway (13 hard-coded rules)
+│   ├── risk.py          # Risk gateway (13 hard-coded rules + macro shock detection)
 │   ├── scanner.py       # Market data scanner (indices, sectors, watchlist, fundamentals)
 │   ├── macro.py         # FRED macro data (13 economic indicators)
 │   ├── calendar.py      # FOMC dates + earnings calendar
@@ -233,10 +236,55 @@ ALPACA_SECRET_KEY=...
 
 Both brokers implement the same `BaseBroker` interface. Adding a new broker (e.g., IBKR) means implementing one class with four methods.
 
+## DCA (Dollar-Cost Averaging)
+
+Regime-aware daily accumulation for structural conviction plays. Runs daily via cron alongside scans.
+
+```bash
+# Manage DCA plans
+python dca.py                          # show active plans
+python dca.py add SYMBOL AMOUNT THESIS # add a plan
+python dca.py pause SYMBOL             # pause a plan
+python dca.py resume SYMBOL            # resume a plan
+python dca.py remove SYMBOL            # delete a plan
+python dca.py run                      # execute today's buys
+```
+
+### Regime-Aware Scaling
+
+DCA amounts are scaled based on market conditions:
+
+| Condition | Scaling | Logic |
+|---|---|---|
+| SPY below 20DMA + semis -3% over 5d | **0.0x (PAUSE)** | Breakdown in progress, wait |
+| SPY drops >2%/day but holds 20DMA | **2.0x** | Dip buy opportunity |
+| SPY above 20DMA + semis bouncing from dip | **1.5x** | Bounce buy |
+| SPY >5% above 20DMA | **0.5x** | Extended, slow down |
+| Normal | **1.0x** | Standard DCA |
+
+Supports fractional shares for expensive stocks ($600-$1400+).
+
+## Claude Integration (Advanced Features)
+
+### Prompt Caching
+The ~5500-token system prompt is cached using Anthropic's `cache_control: ephemeral`. After the first call in each 5-minute window, subsequent calls serve from cache at 90% cost reduction.
+
+### Structured Outputs (Tool Use)
+Trade recommendations use forced tool use (`tool_choice`) with strict JSON schemas instead of regex-based parsing. This guarantees valid output with enum validation on fields like `side`, `strategy_bucket`, `catalyst_tier`.
+
+### Data Provider Fallback
+Primary: yfinance (free, real-time). Fallback: Financial Modeling Prep (`FMP_API_KEY` in `.env`). The `FallbackProvider` automatically switches when yfinance fails (common `KeyError: 'currentTradingPeriod'` bug).
+
+### Macro Shock Detection
+`check_macro_shock()` detects rate-driven selloffs and CPI shocks:
+- SPY below 20DMA + semis -3% over 5d → blocks all new trades
+- Both SPY and SMH down >2% intraday → blocks all new trades
+- SMH down >2% while SPY <1% down → halves semi position sizes (rate rotation)
+
 ## Roadmap
 
-### Phase 1: Swing Trading (current)
-Stock-based swing trades targeting >20% annualized returns. Growth + momentum + supply chain plays with structured risk management.
+### Phase 1: Swing Trading + DCA (current)
+Stock-based swing trades + daily DCA targeting >20% annualized returns. Growth + momentum + supply chain plays with structured risk management.
 
 **Validation criteria (30-60 days of paper trading):**
 - Win rate: 45-60%
@@ -245,20 +293,26 @@ Stock-based swing trades targeting >20% annualized returns. Growth + momentum + 
 - No major rule violations
 - Consistent rule compliance (>80%)
 
-### Phase 2: Options Trading
+### Phase 2: Agentic Tool Use
+Replace bulk data fetching with Claude tool-use loop. Claude calls tools (`get_stock_snapshot`, `get_fundamentals`, `get_technical_indicators`) on demand — fetches only what it needs for targeted analysis.
+
+### Phase 3: Multi-Agent Screening
+Use Haiku for cheap pre-screening (60+ stocks → 3-7 candidates), then Sonnet for deep thesis generation. 30-50% cost reduction.
+
+### Phase 4: Options Trading
 Event-driven options strategies for earnings, Fed decisions, and geopolitical catalysts.
 - Earnings straddles/strangles
 - Directional spreads on macro events
 - Covered calls on existing positions
 - Requires options data source and Greeks-aware risk gateway
 
-### Phase 3: Tax-Optimized Strategy
+### Phase 5: Tax-Optimized Strategy
 - Tax-lot accounting with cost basis per lot
 - Long-term vs short-term awareness in exit decisions
 - Tax-loss harvesting
 - Wash sale avoidance
 
-### Phase 4: Full Autonomy
+### Phase 6: Full Autonomy
 - Email/Slack notifications for recommendations
 - Auto-execute below confidence/dollar thresholds
 - Connect to real broker after proven paper track record

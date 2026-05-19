@@ -2,7 +2,7 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from decimal import Decimal
 
-import yfinance as yf
+from core.data_providers import get_provider
 
 
 @dataclass
@@ -25,16 +25,10 @@ class AccountInfo:
 
 
 def get_price(symbol: str) -> Decimal:
-    ticker = yf.Ticker(symbol)
-    try:
-        price = ticker.fast_info.get("lastPrice")
-    except KeyError:
-        hist = ticker.history(period="5d")
-        if hist.empty:
-            raise ValueError(f"${symbol}: possibly delisted; no price data found")
-        price = float(hist["Close"].iloc[-1])
+    provider = get_provider()
+    price = provider.get_price(symbol)
     if price is None:
-        raise ValueError(f"Could not fetch price for {symbol}")
+        raise ValueError(f"${symbol}: possibly delisted; no price data found")
     return Decimal(str(round(price, 2)))
 
 
